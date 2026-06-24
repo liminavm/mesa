@@ -375,6 +375,14 @@ vk_pipeline_stages_to_mtl_stages(VkPipelineStageFlagBits2 stages, bool is_src,
          result |= MTL_STAGE_DISPATCH | MTL_STAGE_VERTEX;
       } else if (stage == VK_PIPELINE_STAGE_2_CONDITIONAL_RENDERING_BIT_EXT) {
          result |= MTL_STAGE_DISPATCH;
+      } else if (stage == VK_PIPELINE_STAGE_2_TRANSFORM_FEEDBACK_BIT_EXT) {
+         /* limina: capture is vertex shader stores in the render encoder
+          * (kk_nir_lower_xfb), or the geometry shader's compute passes; the
+          * counter buffers are read and written by dispatches alone
+          * (libkk_copy_u32, libkk_xfb_byte_count_draw). The same two stages
+          * whether the barrier waits for transform feedback or holds it
+          * back. */
+         result |= MTL_STAGE_VERTEX | MTL_STAGE_DISPATCH;
       } else if (stage == VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT) {
          result |= MTL_STAGE_MESH;
       } else if (stage == VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT) {
