@@ -1805,6 +1805,8 @@ kk_unroll_geometry(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    libkk_unroll_geometry_struct(cmd, kk_grid_1d(1024 * data->draw_count), true,
                                 info);
 
+   cmd->limina_unrolls++;
+
    kk_set_unrolled_draw(cmd, data, u_decomposed_prim(data->prim),
                         out_draws.gpu);
 
@@ -2933,6 +2935,8 @@ kk_draw(struct kk_cmd_buffer *cmd, struct kk_draw_command *data)
    /* Only clear VERTEX chain stages after unroll and emulated stage barrier.
     * So we can use the chained stages there. */
    kk_cmd_barrier_chain_clear_stage(cmd, MTL_STAGE_VERTEX);
+
+   cmd->limina_draws += data->draw_count;
 
    bool xfb_track =
       unlikely(cmd->state.gfx.xfb.enabled || cmd->state.gfx.xfb.pg_pool);
