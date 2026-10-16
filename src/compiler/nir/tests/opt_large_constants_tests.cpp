@@ -385,3 +385,99 @@ TEST_F(nir_large_constants_test, bcsel_vec)
       }
    )"));
 }
+
+static unsigned
+count_intrinsics(nir_shader *shader, nir_intrinsic_op op)
+{
+   unsigned count = 0;
+   nir_foreach_function_impl(impl, shader) {
+      nir_foreach_block(block, impl) {
+         nir_foreach_instr(instr, block) {
+            if (instr->type == nir_instr_type_intrinsic &&
+                nir_instr_as_intrinsic(instr)->intrinsic == op)
+               count++;
+         }
+      }
+   }
+   return count;
+}
+
+/* glslang gives a dynamically indexed const array an initializer and also
+ * stores the same constant into it where it is used; after merge-return that
+ * second store sits inside a loop, a block away from the first.
+ */
+TEST_F(nir_large_constants_test, identical_store_in_another_block)
+{
+   uint32_t length = 64;
+   array = nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), length, 0), "array");
+   for (uint32_t i = 0; i < length; i++)
+      nir_store_array_var_imm(b, array, i, nir_imm_int(b, 0x10000 + i * 0x101), 0x1);
+
+   nir_push_if(b, nir_ieq_imm(b, nir_load_workgroup_index(b), 0));
+   for (uint32_t i = 0; i < length; i++)
+      nir_store_array_var_imm(b, array, i, nir_imm_int(b, 0x10000 + i * 0x101), 0x1);
+   nir_pop_if(b, NULL);
+
+   run_test();
+
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_constant), 1);
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_deref), 0);
+}
+
+TEST_F(nir_large_constants_test, different_store_in_another_block)
+{
+   uint32_t length = 64;
+   array = nir_local_variable_create(b->impl, glsl_array_type(glsl_uint_type(), length, 0), "array");
+   for (uint32_t i = 0; i < length; i++)
+      nir_store_array_var_imm(b, array, i, nir_imm_int(b, 0x10000 + i * 0x101), 0x1);
+
+   nir_push_if(b, nir_ieq_imm(b, nir_load_workgroup_index(b), 0));
+   nir_store_array_var_imm(b, array, 7, nir_imm_int(b, 0x7777), 0x1);
+   nir_pop_if(b, NULL);
+
+   run_test();
+
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_constant), 0);
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_deref), 1);
+}
+
+/* A store whose vector starts inside the variable and runs past its end, as an
+ * out-of-bounds index into an array in a struct makes, says nothing about the
+ * bytes after the constant data, so they must not be compared.
+ */
+TEST_F(nir_large_constants_test, store_in_another_block_past_the_end)
+{
+   const uint32_t length = 16;
+   const glsl_struct_field fields[] = {
+      glsl_struct_field(glsl_array_type(glsl_vec4_type(), 2, 0), "a"),
+      glsl_struct_field(glsl_uint_type(), "b"),
+   };
+   const glsl_type *type = glsl_struct_type(fields, ARRAY_SIZE(fields), "s", false);
+   array = nir_local_variable_create(b->impl, glsl_array_type(type, length, 0), "array");
+   nir_deref_instr *deref = nir_build_deref_var(b, array);
+
+   for (uint32_t i = 0; i < length; i++) {
+      nir_deref_instr *elem = nir_build_deref_array_imm(b, deref, i);
+      nir_store_deref(b, nir_build_deref_struct(b, elem, 1),
+                      nir_imm_int(b, 0x10000 + i * 0x101), 0x1);
+   }
+
+   nir_push_if(b, nir_ieq_imm(b, nir_load_workgroup_index(b), 0));
+   nir_deref_instr *last = nir_build_deref_array_imm(b, deref, length - 1);
+   nir_deref_instr *past =
+      nir_build_deref_array_imm(b, nir_build_deref_struct(b, last, 0), 2);
+   nir_store_deref(b, past,
+                   nir_imm_ivec4(b, 0x10000 + (length - 1) * 0x101,
+                                 0x5a5a1234, 0x5a5a5678, 0x5a5a9abc), 0xf);
+   nir_pop_if(b, NULL);
+
+   nir_deref_instr *elem =
+      nir_build_deref_array(b, deref, nir_load_workgroup_index(b));
+   nir_use(b, nir_load_deref(b, nir_build_deref_struct(b, elem, 1)));
+
+   NIR_PASS(_, b->shader, nir_opt_large_constants, NULL, 0);
+   nir_opt_dce(b->shader);
+
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_constant), 1);
+   EXPECT_EQ(count_intrinsics(b->shader, nir_intrinsic_load_deref), 0);
+}
