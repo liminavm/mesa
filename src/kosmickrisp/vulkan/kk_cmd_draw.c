@@ -2556,6 +2556,13 @@ kk_launch_tess(struct kk_cmd_buffer *cmd, struct kk_draw_data draw)
    libkk_tessellate(cmd, grid_tess, true, info.mode, POLY_TESS_MODE_WITH_COUNTS,
                     state);
 
+   /* A geometry shader's indirect setup reads the draw the tessellator just
+    * wrote. */
+   if (cmd->state.shaders[MESA_SHADER_GEOMETRY])
+      mtl_barrier_after_encoder_stages(enc, MTL_STAGE_DISPATCH,
+                                       MTL_STAGE_DISPATCH,
+                                       MTL_VISIBILITY_OPTION_RESOURCE_ALIAS);
+
    draw.grid = kk_grid_indirect(gfx->tess.out_draws_addr);
 
    draw.index.gpu = kk_heap_indices(cmd);
