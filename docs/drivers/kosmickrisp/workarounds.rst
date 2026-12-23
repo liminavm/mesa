@@ -49,6 +49,24 @@ info on what was updated.
 Workarounds
 ===========
 
+KK_WORKAROUND_21
+----------------
+| macOS version: 27.0.1
+| Metal ticket: Unreported
+| Metal ticket status:
+| CTS test failure:
+| Comments:
+
+A shader that reads a texel of an ``access::read_write`` texture and then
+writes it may read the value it is about to write, on M1. Metal requires a
+``fence()`` between a write and a later read in the same thread, but not between
+a read and a later write. Worked around by adding a ``fence()`` after every read
+of an ``access::read_write`` texture. Seen with a fragment shader and a 1536
+texel wide ``rgba32Float`` texture; a narrow texture may hide it.
+
+| Log:
+| 2026-12-23: Workaround implemented
+
 KK_WORKAROUND_20
 ----------------
 | macOS version: 26

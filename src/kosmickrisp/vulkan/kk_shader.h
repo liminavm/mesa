@@ -249,7 +249,7 @@ kk_nir_lower_xfb(nir_shader *nir);
 bool kk_nir_lower_poly(struct nir_shader *nir);
 bool kk_nir_lower_null_images(nir_shader *nir);
 
-bool kk_nir_lower_textures(nir_shader *nir);
+bool kk_nir_lower_textures(nir_shader *nir, uint64_t disabled_workarounds);
 
 bool kk_nir_lower_vs_multiview(nir_shader *nir, uint32_t view_mask);
 bool kk_nir_lower_fs_multiview(nir_shader *nir, uint32_t view_mask);

@@ -848,7 +848,8 @@ kk_lower_nir(struct kk_device *dev, nir_shader *nir, bool emulated_stage,
    if (!(pdev->settings.disabled_workarounds & BITFIELD64_BIT(18)))
       NIR_PASS(_, nir, kk_nir_add_device_barrier_workaround);
 
-   NIR_PASS(_, nir, kk_nir_lower_textures);
+   NIR_PASS(_, nir, kk_nir_lower_textures,
+            pdev->settings.disabled_workarounds);
 
    if (features & KK_FEAT_NULL_DESCRIPTOR)
       NIR_PASS(_, nir, kk_nir_lower_null_images);
