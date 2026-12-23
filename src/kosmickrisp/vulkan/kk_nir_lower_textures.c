@@ -14,6 +14,7 @@
 
 #include "nir.h"
 #include "nir_builder.h"
+#include "kosmickrisp/compiler/nir_to_msl.h"
 
 #include "stdbool.h"
 
@@ -214,6 +215,17 @@ fence_image(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
       nir_bindless_image_fence_kk(b, intr->src[0].ssa);
       return true;
 
+   case nir_intrinsic_bindless_image_load: {
+      /* KK_WORKAROUND_21 */
+      const uint64_t *disabled_workarounds = data;
+      if ((*disabled_workarounds & BITFIELD64_BIT(21)) ||
+          msl_convert_access_flag(nir_intrinsic_access(intr)) !=
+             MSL_ACCESS_READ_WRITE)
+         return false;
+      nir_bindless_image_fence_kk(b, intr->src[0].ssa);
+      return true;
+   }
+
    default:
       return false;
    }
@@ -222,7 +234,7 @@ fence_image(struct nir_builder *b, nir_intrinsic_instr *intr, void *data)
 /* Must go after descriptor lowering to ensure the instr we introduce are also
  * lowered */
 bool
-kk_nir_lower_textures(nir_shader *nir)
+kk_nir_lower_textures(nir_shader *nir, uint64_t disabled_workarounds)
 {
    bool progress = false;
    nir_foreach_function_impl(impl, nir) {
@@ -238,7 +250,7 @@ kk_nir_lower_textures(nir_shader *nir)
    }
 
    NIR_PASS(progress, nir, nir_shader_intrinsics_pass, fence_image,
-            nir_metadata_control_flow, NULL);
+            nir_metadata_control_flow, &disabled_workarounds);
 
    return progress;
 }
