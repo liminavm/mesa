@@ -40,6 +40,9 @@ struct kk_image_plane {
    struct kk_image_layout layout;
    struct kk_device_memory *mem;
    uint64_t mem_offset_B;
+   /* limina: where an explicit modifier layout starts the plane in its memory: the second plane
+    * of a picture another driver keeps in one buffer. */
+   uint64_t layout_offset_B;
    // TODO_KOSMICKRISP Only have one handle since we will only create 2D arrays
    // anyway
    /* Metal handle with original handle type */
