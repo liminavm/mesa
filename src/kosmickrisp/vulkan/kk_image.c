@@ -710,13 +710,15 @@ kk_image_init(struct kk_device *dev, struct kk_image *image,
                              mod_explicit_info->drmFormatModifierPlaneCount);
          for (uint8_t p = 0; p < image->plane_count; p++) {
             const VkSubresourceLayout *pl = &mod_explicit_info->pPlaneLayouts[p];
-            if (pl->offset != 0 || pl->rowPitch > UINT32_MAX)
+            /* A disjoint image's planes each start their own memory. */
+            if ((pl->offset != 0 && image->plane_count != 1) || pl->rowPitch > UINT32_MAX)
                return vk_errorf(dev,
                                 VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT,
                                 "unsupported explicit plane %u layout (offset %" PRIu64
                                 ", rowPitch %" PRIu64 ")",
                                 p, pl->offset, pl->rowPitch);
             explicit_row_stride_B[p] = pl->rowPitch;
+            image->planes[p].layout_offset_B = pl->offset;
          }
       } else {
          const VkImageDrmFormatModifierListCreateInfoEXT *mod_list_info =
@@ -788,7 +790,7 @@ kk_image_plane_size_align_B(struct kk_device *dev, const struct kk_image *image,
                             const struct kk_image_plane *plane,
                             uint64_t *size_B_out, uint64_t *align_B_out)
 {
-   *size_B_out = plane->layout.size_B;
+   *size_B_out = plane->layout_offset_B + plane->layout.size_B;
    *align_B_out = plane->layout.align_B;
 }
 
@@ -1035,7 +1037,7 @@ kk_get_image_subresource_layout(struct kk_device *dev, struct kk_image *image,
    }
 
    pLayout->subresourceLayout = (VkSubresourceLayout){
-      .offset = offset_B,
+      .offset = offset_B + plane->layout_offset_B,
       .size = plane->layout.size_B,
       .rowPitch = plane->layout.linear_stride_B,
       .arrayPitch = plane->layout.layer_stride_B,
@@ -1250,8 +1252,13 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
    }
    assert(plane->layout.linear || mem->bo->mtl_handle || plane->private_bo);
 
+   if (plane->layout_offset_B % plane->layout.align_B)
+      return vk_errorf(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                       "a linear texture cannot start at offset %" PRIu64 " of its memory",
+                       plane->layout_offset_B);
+
    plane->mem = mem;
-   plane->mem_offset_B = *offset_B;
+   plane->mem_offset_B = *offset_B + plane->layout_offset_B;
    plane->mtl_handle = kk_image_plane_create_texture(plane, &plane->layout, 0u);
    if (plane->mtl_handle == NULL)
       return vk_error(dev, VK_ERROR_OUT_OF_DEVICE_MEMORY);
@@ -1288,7 +1295,7 @@ kk_image_plane_bind(struct kk_device *dev, struct kk_image *image,
     * residency set on the command buffer or command queue" even though their heap is
     * in it, and an MSAA attachment used that way takes a GPU address fault. */
    kk_device_add_texture_to_residency_set(dev, plane->mtl_handle);
-   plane->addr = mem->bo->gpu + *offset_B;
+   plane->addr = mem->bo->gpu + plane->mem_offset_B;
 
    kk_limina_addr_log("img+ tex=%p gpu=0x%llx..0x%llx %ux%u s%u fmt%u", (void *)plane->mtl_handle,
                       (unsigned long long)plane->addr,
