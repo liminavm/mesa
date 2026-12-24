@@ -691,8 +691,20 @@ texture_over_surface(struct lmn_device *dev, uint32_t gem, uint32_t res_handle,
 static bool
 surface_is(const struct lmn_gem_surface *s, const struct kk_image_layout *layout)
 {
-   return surface_layout_ok(layout) && s->width >= layout->width_px &&
-          s->height >= layout->height_px && s->drm_fourcc == surface_fourcc(layout->format.mtl) &&
+   if (!surface_layout_ok(layout))
+      return false;
+   const uint32_t fourcc = surface_fourcc(layout->format.mtl);
+   /* A picture decoded into one buffer: the host lays the texture over the plane of its pixel's
+    * size, at that plane's rows. The pitch the importer was given is that of the decoder's guest
+    * memory, which holds no picture. */
+   if (s->drm_fourcc == DRM_FORMAT_NV12) {
+      const uint32_t shift = fourcc == DRM_FORMAT_GR88 ? 1 : 0;
+      return (fourcc == DRM_FORMAT_R8 || fourcc == DRM_FORMAT_GR88) &&
+             DIV_ROUND_UP(s->width, 1u << shift) >= layout->width_px &&
+             DIV_ROUND_UP(s->height, 1u << shift) >= layout->height_px;
+   }
+   return s->width >= layout->width_px && s->height >= layout->height_px &&
+          s->drm_fourcc == fourcc &&
           (!layout->linear || layout->linear_stride_B == s->stride);
 }
 
@@ -748,7 +760,10 @@ mtl_new_texture_from_fd(mtl_device *device, int fd, const struct kk_image_layout
    struct lmn_gem_surface s;
    if (!any || !fd_surface(dev, fd, &gem, &s))
       return NULL;
-   for (uint32_t i = 0; i < layout_count; i++) {
+   /* Every plane of a disjoint image fits a surface that has them all, and nothing here says which
+    * one this memory is for. */
+   const uint32_t candidates = s.drm_fourcc == DRM_FORMAT_NV12 && layout_count > 1 ? 0 : layout_count;
+   for (uint32_t i = 0; i < candidates; i++) {
       if (surface_is(&s, layouts[i]))
          return texture_over_surface(dev, gem, s.res_handle, layouts[i]);
    }
