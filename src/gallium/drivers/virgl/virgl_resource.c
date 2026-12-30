@@ -238,7 +238,15 @@ virgl_resource_transfer_prepare(struct virgl_context *vctx,
       /* discard implies no readback */
       assert(!readback);
 
-      if (can_realloc || vctx->supports_staging) {
+      /* limina: a copy from a staging buffer says where in that buffer the
+       * data is, and so not which plane of a composite decode target it is
+       * for: the host refuses it. Only an offset into the target's own
+       * storage says that.
+       */
+      const bool is_plane = res->b.flags & VIRGL_RESOURCE_FLAG_VIDEO_TARGET &&
+                            (res->b.next || res->metadata.plane);
+
+      if (can_realloc || (vctx->supports_staging && !is_plane)) {
          /* Both map types have some costs.  Do them only when the resource is
           * (or will be) busy for real.  Otherwise, set wait to false.
           */
