@@ -176,7 +176,7 @@ libkk = static_library(
   gnu_symbol_visibility : 'hidden',
 )
 
-kk_link_args = [ld_args_build_id]
+kk_link_args = [vulkan_icd_link_args, ld_args_build_id]
 if host_machine.system() == 'darwin'
   # Happens with macOS ld linker:
   # "-Wl,-undefined,dynamic_lookup" required, otherwise, linker will complain about undefined
@@ -191,6 +191,7 @@ libvulkan_kosmickrisp = shared_library(
   'vulkan_kosmickrisp',
   link_whole: [libkk],
   link_args: kk_link_args,
+  link_depends : vulkan_icd_link_depends,
   gnu_symbol_visibility : 'hidden',
   install : true,
 )
