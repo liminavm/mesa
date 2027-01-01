@@ -276,7 +276,10 @@ vlVaEndPicture(VADriverContextP ctx, VAContextID context_id)
    }
 
    surf->entrypoint = context->decoder->entrypoint;
-   if (context->decoder->destroy_fence)
+   /* An encoder's fence is the coded buffer's, which has a reference of its own.
+    * One held by the picture would keep the encoder for as long as the picture. */
+   if (context->decoder->destroy_fence &&
+       context->decoder->entrypoint != PIPE_VIDEO_ENTRYPOINT_ENCODE)
       pipe_video_codec_reference(&surf->codec, context->decoder);
 
    if (apply_av1_fg)
