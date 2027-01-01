@@ -260,6 +260,16 @@ enum pipe_video_cap
     * picture can be read directly.
     */
    PIPE_VIDEO_CAP_ENC_READABLE_RECONSTRUCTED_PICTURE = 69,
+   /*
+    * The encoder has no constant quantizer mode, which is assumed of every
+    * other one
+    */
+   PIPE_VIDEO_CAP_ENC_RATE_CONTROL_NO_CQP = 70,
+   /*
+    * The encoder writes every header of the stream itself and takes none from
+    * the application
+    */
+   PIPE_VIDEO_CAP_ENC_NO_PACKED_HEADERS = 71,
 };
 
 enum pipe_video_h264_enc_dbk_filter_mode_flags
