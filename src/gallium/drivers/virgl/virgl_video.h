@@ -55,6 +55,7 @@ struct virgl_video_codec {
     struct pipe_resource *bs_buffers[VIRGL_VIDEO_CODEC_BUF_NUM];
     struct pipe_resource *desc_buffers[VIRGL_VIDEO_CODEC_BUF_NUM];
     struct pipe_resource *feed_buffers[VIRGL_VIDEO_CODEC_BUF_NUM];
+    bool frame_lost;                    /* the current frame was not handed over */
 };
 
 struct virgl_video_buffer {

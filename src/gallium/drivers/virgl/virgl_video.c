@@ -939,8 +939,10 @@ static void virgl_video_begin_frame(struct pipe_video_codec *codec,
     struct virgl_video_codec *vcdc = virgl_video_codec(codec);
     struct virgl_video_buffer *vbuf = virgl_video_buffer(target);
 
-    if (codec->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE)
+    if (codec->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE) {
+        vcdc->frame_lost = false;
         fill_enc_picture_desc(picture, &vcdc->desc);
+    }
 
     virgl_encode_begin_frame(vcdc->vctx, vcdc, vbuf);
 }
@@ -1023,6 +1025,7 @@ static void virgl_video_encode_bitstream(struct pipe_video_codec *codec,
     struct virgl_screen *vs = virgl_screen(vctx->base.screen);
     struct virgl_resource *vres;
     struct virgl_video_encode_feedback *fb;
+    struct pipe_resource **feed = &vcdc->feed_buffers[vcdc->cur_buffer];
     struct pipe_transfer *xfer = NULL;
     void *ptr;
 
@@ -1031,22 +1034,29 @@ static void virgl_video_encode_bitstream(struct pipe_video_codec *codec,
     vs->vws->resource_wait(vs->vws, vres->hw_res);
     ptr = pipe_buffer_map(&vctx->base, vcdc->desc_buffers[vcdc->cur_buffer],
                           PIPE_MAP_WRITE, &xfer);
-    if (!ptr)
+    if (!ptr) {
+        vcdc->frame_lost = true;
         return;
+    }
     memcpy(ptr, &vcdc->desc, sizeof(vcdc->desc));
     pipe_buffer_unmap(&vctx->base, xfer);
 
-    /* Init feedback */
-    vres = virgl_resource(vcdc->feed_buffers[vcdc->cur_buffer]);
-    vs->vws->resource_wait(vs->vws, vres->hw_res);
-    fb = pipe_buffer_map(&vctx->base, vcdc->feed_buffers[vcdc->cur_buffer],
-                         PIPE_MAP_WRITE, &xfer);
-    if (!fb)
+    /* Init feedback. Every frame has a buffer of its own, which the caller holds
+     * until it has asked for the result: how many frames it lets run before it
+     * asks is its choice. */
+    pipe_resource_reference(feed, NULL);
+    *feed = pipe_buffer_create(vctx->base.screen, PIPE_BIND_CUSTOM,
+                               PIPE_USAGE_STAGING, sizeof(*fb));
+    fb = *feed ? pipe_buffer_map(&vctx->base, *feed, PIPE_MAP_WRITE, &xfer) : NULL;
+    if (!fb) {
+        vcdc->frame_lost = true;
         return;
+    }
     fb->stat = VIRGL_VIDEO_ENCODE_STAT_NOT_STARTED;
     fb->coded_size = 0;
     pipe_buffer_unmap(&vctx->base, xfer);
-    *feedback = vres;
+    *feedback = NULL;
+    pipe_resource_reference((struct pipe_resource **)feedback, *feed);
 
     /*
      * These objects do not need to be transferred manually:
@@ -1067,20 +1077,40 @@ static int virgl_video_end_frame(struct pipe_video_codec *codec,
     struct virgl_video_buffer *vbuf = virgl_video_buffer(target);
 
     virgl_encode_end_frame(vctx, vcdc, vbuf);
-    virgl_flush_eq(vctx, vctx, NULL);
+
+    if (codec->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE && picture->out_fence) {
+        /* The host signals this once the coded data and the feedback are in
+         * the guest's memory. What is there already is from the last use of
+         * the same coded buffer. */
+        struct virgl_screen *vs = virgl_screen(vctx->base.screen);
+
+        vs->vws->fence_reference(vs->vws, picture->out_fence, NULL);
+        virgl_flush_eq(vctx, vctx, picture->out_fence);
+    } else {
+        virgl_flush_eq(vctx, vctx, NULL);
+    }
 
     switch_buffer(vcdc);
-    return 0;
+    return codec->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE && vcdc->frame_lost;
 }
 
-static int virgl_video_get_decoder_fence(struct pipe_video_codec *decoder,
-                                         struct pipe_fence_handle *fence,
-                                         uint64_t timeout) {
-    struct virgl_video_codec *vcdc = virgl_video_codec(decoder);
-    struct virgl_context *vctx = vcdc->vctx;
-    struct virgl_screen *vs = virgl_screen(vctx->base.screen);
+static int virgl_video_fence_wait(struct pipe_video_codec *codec,
+                                  struct pipe_fence_handle *fence,
+                                  uint64_t timeout)
+{
+    struct virgl_video_codec *vcdc = virgl_video_codec(codec);
+    struct virgl_screen *vs = virgl_screen(vcdc->vctx->base.screen);
 
     return vs->vws->fence_wait(vs->vws, fence, timeout);
+}
+
+static void virgl_video_destroy_fence(struct pipe_video_codec *codec,
+                                      struct pipe_fence_handle *fence)
+{
+    struct virgl_video_codec *vcdc = virgl_video_codec(codec);
+    struct virgl_screen *vs = virgl_screen(vcdc->vctx->base.screen);
+
+    vs->vws->fence_reference(vs->vws, &fence, NULL);
 }
 
 static void virgl_video_flush(struct pipe_video_codec *codec)
@@ -1103,26 +1133,31 @@ static void virgl_video_get_feedback(struct pipe_video_codec *codec,
     struct virgl_video_codec *vcdc = virgl_video_codec(codec);
     struct virgl_context *vctx = vcdc->vctx;
     struct virgl_screen *vs = virgl_screen(vctx->base.screen);
-    struct virgl_resource *vres = feedback;
+    struct pipe_resource *feed = feedback;
     struct virgl_video_encode_feedback *fb;
     struct pipe_transfer *xfer;
 
     if (!feedback || !size)
         return;
 
-    vs->vws->resource_wait(vs->vws, vres->hw_res);
-    fb = pipe_buffer_map(&vctx->base, &vres->b, PIPE_MAP_READ, &xfer);
-    if (!fb)
-        return;
-    if (fb->stat == VIRGL_VIDEO_ENCODE_STAT_SUCCESS) {
-        *size = fb->coded_size;
-    } else {
-        *size = 0;
-        if (virgl_debug & VIRGL_DEBUG_VIDEO) {
+    /* A frame has failed until the host says that it has not. */
+    *size = 0;
+    metadata->present_metadata = PIPE_VIDEO_FEEDBACK_METADATA_TYPE_ENCODE_RESULT;
+    metadata->encode_result = PIPE_VIDEO_FEEDBACK_METADATA_ENCODE_FLAG_FAILED;
+    metadata->average_frame_qp = 0;
+
+    vs->vws->resource_wait(vs->vws, virgl_resource(feed)->hw_res);
+    fb = pipe_buffer_map(&vctx->base, feed, PIPE_MAP_READ, &xfer);
+    if (fb) {
+        if (fb->stat == VIRGL_VIDEO_ENCODE_STAT_SUCCESS) {
+            *size = fb->coded_size;
+            metadata->encode_result = PIPE_VIDEO_FEEDBACK_METADATA_ENCODE_FLAG_OK;
+        } else if (virgl_debug & VIRGL_DEBUG_VIDEO) {
             debug_printf("unexpected encode feedback: %u\n", fb->stat);
         }
+        pipe_buffer_unmap(&vctx->base, xfer);
     }
-    pipe_buffer_unmap(&vctx->base, xfer);
+    pipe_resource_reference(&feed, NULL);
 }
 
 static void virgl_video_destroy_codec(struct pipe_video_codec *codec)
@@ -1141,6 +1176,11 @@ static void virgl_video_destroy_codec(struct pipe_video_codec *codec)
     }
 
     virgl_encode_destroy_video_codec(vctx, vcdc);
+
+    /* A host has few encoders, perhaps one, and this may be the last that it
+     * hears from this context for a while. */
+    if (codec->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE)
+        virgl_flush_eq(vctx, vctx, NULL);
 
     free(vcdc);
 }
@@ -1193,6 +1233,10 @@ virgl_video_create_codec(struct pipe_context *ctx,
     vcdc->base.end_frame = virgl_video_end_frame;
     vcdc->base.flush = virgl_video_flush;
     vcdc->base.get_feedback = virgl_video_get_feedback;
+    if (templ->entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE) {
+        vcdc->base.fence_wait = virgl_video_fence_wait;
+        vcdc->base.destroy_fence = virgl_video_destroy_fence;
+    }
 
     vcdc->bs_size = 0;
     vcdc->cur_buffer = 0;
@@ -1201,10 +1245,6 @@ virgl_video_create_codec(struct pipe_context *ctx,
             vcdc->bs_buffers[i] = pipe_buffer_create(ctx->screen,
                               PIPE_BIND_CUSTOM, PIPE_USAGE_STAGING,
                               BS_BUF_DEFAULT_SIZE(width, height));
-        } else {
-            vcdc->feed_buffers[i] = pipe_buffer_create(ctx->screen,
-                                PIPE_BIND_CUSTOM, PIPE_USAGE_STAGING,
-                                sizeof(struct virgl_video_encode_feedback));
         }
 
         vcdc->desc_buffers[i] = pipe_buffer_create(ctx->screen,
