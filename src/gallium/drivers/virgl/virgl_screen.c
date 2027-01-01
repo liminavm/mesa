@@ -82,6 +82,45 @@ virgl_get_name(struct pipe_screen *screen)
 #define VIRGL_SHADER_STAGE_CAP_V2(CAP, STAGE) \
    vscreen->caps.caps.v2. CAP[virgl_shader_stage_convert(STAGE)]
 
+/* limina: whether this is the encoder VIRGL_CAP_V2_VIDEO_ENCODE_H264 stands for. */
+static bool
+virgl_is_h264_encoder(const struct virgl_screen *vscreen,
+                      enum pipe_video_profile profile,
+                      enum pipe_video_entrypoint entrypoint)
+{
+   return (vscreen->caps.caps.v2.capability_bits_v2 & VIRGL_CAP_V2_VIDEO_ENCODE_H264) &&
+          entrypoint == PIPE_VIDEO_ENTRYPOINT_ENCODE &&
+          (profile == PIPE_VIDEO_PROFILE_MPEG4_AVC_CONSTRAINED_BASELINE ||
+           profile == PIPE_VIDEO_PROFILE_MPEG4_AVC_MAIN ||
+           profile == PIPE_VIDEO_PROFILE_MPEG4_AVC_HIGH);
+}
+
+static int
+virgl_get_h264_encoder_param(enum pipe_video_cap param)
+{
+   switch (param) {
+   case PIPE_VIDEO_CAP_SUPPORTED:
+   case PIPE_VIDEO_CAP_SUPPORTS_PROGRESSIVE:
+   case PIPE_VIDEO_CAP_ENC_RATE_CONTROL_NO_CQP:
+   case PIPE_VIDEO_CAP_ENC_NO_PACKED_HEADERS:
+   case PIPE_VIDEO_CAP_ENC_MAX_SLICES_PER_FRAME:
+      return 1;
+   case PIPE_VIDEO_CAP_ENC_MAX_REFERENCES_PER_FRAME:
+      return 1; /* one in list 0 and none in list 1: no B frames */
+   case PIPE_VIDEO_CAP_ENC_SUPPORTS_FEEDBACK_METADATA:
+      return PIPE_VIDEO_FEEDBACK_METADATA_TYPE_ENCODE_RESULT;
+   case PIPE_VIDEO_CAP_MIN_WIDTH:
+   case PIPE_VIDEO_CAP_MIN_HEIGHT:
+      return VIRGL_VIDEO_ENCODE_H264_MIN_SIDE;
+   case PIPE_VIDEO_CAP_MAX_WIDTH:
+      return VIRGL_VIDEO_ENCODE_H264_MAX_WIDTH;
+   case PIPE_VIDEO_CAP_MAX_HEIGHT:
+      return VIRGL_VIDEO_ENCODE_H264_MAX_HEIGHT;
+   default:
+      return 0;
+   }
+}
+
 static int
 virgl_get_video_param(struct pipe_screen *screen,
                       enum pipe_video_profile profile,
@@ -97,6 +136,9 @@ virgl_get_video_param(struct pipe_screen *screen,
        return 0;
 
    vscreen = virgl_screen(screen);
+   if (virgl_is_h264_encoder(vscreen, profile, entrypoint))
+       return virgl_get_h264_encoder_param(param);
+
    if (vscreen->caps.caps.v2.num_video_caps > ARRAY_SIZE(vscreen->caps.caps.v2.video_caps))
        return 0;
 
@@ -790,11 +832,15 @@ static bool virgl_is_video_format_supported(struct pipe_screen *screen,
     * selected, and silently never used.
     *
     * So the two planar 4:2:0 layouts are withheld from decode targets, leaving NV12 -- what
-    * VA-API decoders actually emit. Encode and video processing are untouched, and so is
-    * every other format. */
+    * VA-API decoders actually emit. Video processing is untouched, and so is every other
+    * format. */
    if (entrypoint == PIPE_VIDEO_ENTRYPOINT_BITSTREAM &&
        (format == PIPE_FORMAT_YV12 || format == PIPE_FORMAT_IYUV))
       return false;
+
+   /* The host's encoder reads NV12 and nothing else. */
+   if (virgl_is_h264_encoder(virgl_screen(screen), profile, entrypoint))
+      return format == PIPE_FORMAT_NV12;
 
    return vl_video_buffer_is_format_supported(screen, format, profile, entrypoint);
 }

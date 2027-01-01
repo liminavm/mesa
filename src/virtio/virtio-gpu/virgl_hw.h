@@ -644,6 +644,15 @@ enum virgl_formats {
  * composite shape -- that is exactly what shipped first. */
 #define VIRGL_CAP_V2_VIDEO_PLANAR_TARGET  (1u << 30)
 
+/* limina: the host encodes H.264 from NV12: constrained baseline, main and high, I and P
+ * frames at a constant or variable bitrate, pictures of the sizes below. It writes the
+ * parameter sets itself, in front of every key frame. A bit and not entries in video_caps,
+ * because a driver that does not know these limits would offer more than is served. */
+#define VIRGL_CAP_V2_VIDEO_ENCODE_H264    (1u << 29)
+#define VIRGL_VIDEO_ENCODE_H264_MIN_SIDE   16
+#define VIRGL_VIDEO_ENCODE_H264_MAX_WIDTH  3840
+#define VIRGL_VIDEO_ENCODE_H264_MAX_HEIGHT 2160
+
 /* virgl bind flags - these are compatible with mesa 10.5 gallium.
  * but are fixed, no other should be passed to virgl either.
  */
